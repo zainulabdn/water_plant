@@ -27,6 +27,21 @@ class Storage {
 
   Future<void> setPlantIndex(int index) => _prefs.setInt(_plantKey, index);
 
+  /// Calm mode: the user chose to turn the looping and celebratory motion off.
+  bool get calmMotion => _prefs.getBool('calmMotion') ?? false;
+
+  Future<void> setCalmMotion(bool calm) => _prefs.setBool('calmMotion', calm);
+
+  /// Whether the sound effects are switched off.
+  bool get muted => _prefs.getBool('muted') ?? false;
+
+  Future<void> setMuted(bool muted) => _prefs.setBool('muted', muted);
+
+  /// Index of the chosen theme (see AppLook).
+  int get look => _prefs.getInt('look') ?? 0;
+
+  Future<void> setLook(int index) => _prefs.setInt('look', index);
+
   /// The state as last saved. Call [WaterState.onOpen] on the result.
   /// Each plant keeps its own glasses and streak. Fern (index 0) uses the
   /// original keys.
