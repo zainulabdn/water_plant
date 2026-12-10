@@ -208,6 +208,13 @@ class PlantPose {
     this.burst,
     this.grow,
     this.ambient,
+    this.bloom,
+    this.flickLeaf,
+    this.flick,
+    this.visitors = false,
+    this.gaze = Offset.zero,
+    this.dew = false,
+    this.halo,
   });
 
   /// Visible stem length in canvas px, measured up from (100, 150).
@@ -253,6 +260,27 @@ class PlantPose {
 
   /// Looping 0 to 1 clock for the floating motes, or null when motion is off.
   final double? ambient;
+
+  /// Linear 0 to 1 progress of the flower opening petal by petal, or null
+  /// to draw every petal fully open.
+  final double? bloom;
+
+  /// The leaf that was just tapped and how far through its flick it is.
+  final int? flickLeaf;
+  final double? flick;
+
+  /// Whether the butterfly and the ladybird may come by.
+  final bool visitors;
+
+  /// Where the flower is looking, each axis -1 to 1: it turns its face
+  /// towards a finger on the screen.
+  final Offset gaze;
+
+  /// Morning dew: a bead of water sits on every leaf.
+  final bool dew;
+
+  /// Overrides the colour of the halo behind the plant (dark themes).
+  final Color? halo;
 }
 
 /// Draws the plant on a logical 200 x 190 canvas, scaled to fit.
@@ -335,6 +363,23 @@ class PlantPainter extends CustomPainter {
     ..cubicTo(-6, -2, -1.5, -6, 0, -10)
     ..close();
 
+  /// The leaf under [point] (in widget coordinates), or null. Used to let
+  /// a tap flick a single leaf.
+  static int? leafAt(Offset point, Size size, PlantPose p) {
+    final scale = math.min(size.width / 200, size.height / 190);
+    final c = Offset(
+      (point.dx - (size.width - 200 * scale) / 2) / scale,
+      (point.dy - (size.height - 190 * scale) / 2) / scale,
+    );
+    for (var i = p.leafScales.length - 1; i >= 0; i--) {
+      if (p.leafScales[i] < 0.6) continue;
+      final side = i.isEven ? -1.0 : 1.0;
+      final centre = Offset(100 + side * 15, 134 - i * 12 - 7);
+      if ((c - centre).distance < 12) return i;
+    }
+    return null;
+  }
+
   /// A wobble that starts at 0, swings both ways and dies out by t = 1.
   static double _wobble(double t, double swings) =>
       math.sin(t * math.pi * swings) * (1 - t) * (1 - t);
@@ -370,15 +415,19 @@ class PlantPainter extends CustomPainter {
     canvas.restore();
 
     _paintPot(canvas, p);
+    _paintFallenLeaf(canvas, p);
+    _paintLadybird(canvas, p, cw);
     _paintRipple(canvas, p);
+    _paintStream(canvas, p);
     _paintDrop(canvas, p);
     _paintCan(canvas, p);
+    _paintButterfly(canvas, p);
 
     canvas.restore();
   }
 
   void _paintHalo(Canvas canvas, PlantPose p, double cw) {
-    final base = Color.lerp(_halo, _haloWilted, cw)!;
+    final base = p.halo ?? Color.lerp(_halo, _haloWilted, cw)!;
     // The halo swells once as the flower bursts.
     final swell = p.burst == null ? 0.0 : math.sin(p.burst! * math.pi);
     final radius = 78.0 + 4 * swell;
@@ -390,7 +439,12 @@ class PlantPainter extends CustomPainter {
         ..shader = RadialGradient(
           center: const Alignment(0, -0.25),
           radius: 0.62,
-          colors: [Color.lerp(base, _white, 0.6)!, base],
+          colors: [
+            p.halo == null
+                ? Color.lerp(base, _white, 0.6)!
+                : base.withValues(alpha: base.a * 1.8),
+            base,
+          ],
         ).createShader(rect),
     );
   }
@@ -435,9 +489,8 @@ class PlantPainter extends CustomPainter {
   }
 
   void _paintLeaves(Canvas canvas, PlantPose p, double cw) {
-    final colour = Color.lerp(p.style.leaf, _leafWilted, cw)!;
     final leafBox = _leafBoxes[p.style.leafShape]!;
-    final fill = Paint()
+    Paint fillFor(Color colour) => Paint()
       ..shader = LinearGradient(
         begin: Alignment.topCenter,
         end: Alignment.bottomCenter,
@@ -448,10 +501,17 @@ class PlantPainter extends CustomPainter {
         ],
         stops: const [0, 0.5, 1],
       ).createShader(leafBox);
-    final vein = Paint()
+    Paint veinFor(Color colour) => Paint()
       ..color = Color.lerp(colour, _black, 0.3)!.withValues(alpha: 0.55)
       ..strokeWidth = 0.8
       ..strokeCap = StrokeCap.round;
+
+    // The colour change travels along the stem: when the plant revives,
+    // green floods back up from the soil one leaf at a time.
+    final travelling = cw > 0.001 && cw < 0.999;
+    final whole = Color.lerp(p.style.leaf, _leafWilted, cw)!;
+    final sharedFill = fillFor(whole);
+    final sharedVein = veinFor(whole);
 
     final leafPath = _leafPaths[p.style.leafShape]!;
     final rest = lerpDouble(_healthyAngle, _wiltedAngle, p.droop)!;
@@ -465,7 +525,19 @@ class PlantPainter extends CustomPainter {
       // Leaves trail the sway a little, and shiver when a new one pops.
       final trail = 2.5 * side * p.sway * alive * (0.6 + i * 0.07);
       final shiver = 7 * flutter * (i.isEven ? 1 : -1);
-      final angle = rest + (trail + shiver) * math.pi / 180;
+      final flicked = p.flick != null && p.flickLeaf == i;
+      final flick = flicked ? 26 * _wobble(p.flick!, 5) : 0.0;
+      final angle = rest + (trail + shiver + flick) * math.pi / 180;
+
+      var fill = sharedFill;
+      var vein = sharedVein;
+      if (travelling) {
+        const k = 0.8;
+        final local = (cw * (1 + k) - k * (1 - i / 7)).clamp(0.0, 1.0);
+        final colour = Color.lerp(p.style.leaf, _leafWilted, local)!;
+        fill = fillFor(colour);
+        vein = veinFor(colour);
+      }
 
       canvas.save();
       canvas.translate(100, 134 - i * 12);
@@ -473,6 +545,43 @@ class PlantPainter extends CustomPainter {
       canvas.rotate(angle);
       canvas.drawPath(leafPath, fill);
       canvas.drawLine(const Offset(2.5, 0), Offset(leafBox.right - 5, 0), vein);
+      if (p.dew && !flicked && s > 0.9) {
+        // Morning dew, with a glint that comes and goes.
+        final at = Offset(leafBox.right * (0.45 + 0.08 * (i % 3)), -1.2);
+        final glint = p.ambient == null
+            ? 0.6
+            : 0.5 + 0.5 * math.sin(p.ambient! * 2 * math.pi * 5 + i * 1.3);
+        canvas.drawCircle(
+          at,
+          1.9,
+          Paint()..color = _water.withValues(alpha: 0.55),
+        );
+        canvas.drawCircle(
+          at.translate(-0.6, -0.6),
+          0.7,
+          Paint()..color = _white.withValues(alpha: 0.5 + 0.5 * glint),
+        );
+      }
+      if (flicked) {
+        // A bead of water rolls down the leaf and drips off the tip.
+        final t = p.flick!;
+        final roll = Curves.easeIn.transform(_seg(t, 0, 0.55));
+        final fall = _seg(t, 0.55, 1);
+        final at = Offset(
+          lerpDouble(8, leafBox.right - 1, roll)!,
+          -1.5 + 26 * fall * fall,
+        );
+        canvas.drawCircle(
+          at,
+          2.4 * (1 - 0.4 * fall),
+          Paint()..color = _water.withValues(alpha: 0.9 * (1 - fall)),
+        );
+        canvas.drawCircle(
+          at.translate(-0.7, -0.8),
+          0.8,
+          Paint()..color = _white.withValues(alpha: 0.9 * (1 - fall)),
+        );
+      }
       canvas.restore();
     }
   }
@@ -508,26 +617,50 @@ class PlantPainter extends CustomPainter {
       ..cubicTo(w * 0.5, -h * 0.8, w * 0.75, -h * 0.35, 0, 0)
       ..close();
 
-    void ring(int count, double distance, Paint paint, double turn) {
+    // With a bloom in progress the bud swells first, then each petal
+    // unfurls in turn around the ring.
+    final total = st.flowerShape == FlowerShape.doubled
+        ? st.petalCount * 2
+        : st.petalCount;
+    double open(int index) {
+      final b = p.bloom;
+      if (b == null || b >= 1) return 1;
+      final start = 0.22 + 0.5 * index / total;
+      return Curves.easeOutBack.transform(_seg(b, start, start + 0.26));
+    }
+
+    void ring(int count, double distance, Paint paint, double turn, int first) {
       for (var k = 0; k < count; k++) {
+        final o = open(first + k);
+        if (o <= 0.001) continue;
         canvas.save();
         canvas.rotate(turn + k * 2 * math.pi / count);
-        canvas.translate(0, -distance);
+        canvas.translate(0, -distance * o);
+        canvas.scale(o);
         canvas.drawOval(petalRect, paint);
         canvas.restore();
       }
     }
 
     canvas.save();
-    canvas.translate(_flowerAt.dx, _flowerAt.dy);
-    canvas.rotate(p.flowerRotation);
-    canvas.scale(p.flowerScale * breathe);
+    // The flower turns its face towards the finger: the head shifts, leans
+    // and narrows a touch, and the centre slides further than the petals.
+    final look = p.gaze;
+    canvas.translate(
+      _flowerAt.dx + look.dx * 3.5,
+      _flowerAt.dy + look.dy * 2.5,
+    );
+    canvas.rotate(p.flowerRotation + look.dx * 0.22);
+    canvas.scale(
+      p.flowerScale * breathe * (1 - 0.07 * look.dx.abs()),
+      p.flowerScale * breathe * (1 - 0.05 * look.dy.abs()),
+    );
     var showCentre = true;
     switch (st.flowerShape) {
       case FlowerShape.round:
-        ring(st.petalCount, st.petalDistance, petal, 0);
+        ring(st.petalCount, st.petalDistance, petal, 0, 0);
       case FlowerShape.doubled:
-        ring(st.petalCount, st.petalDistance, petal, 0);
+        ring(st.petalCount, st.petalDistance, petal, 0, 0);
         canvas.save();
         canvas.scale(0.62);
         ring(
@@ -535,12 +668,14 @@ class PlantPainter extends CustomPainter {
           st.petalDistance,
           shaded(_lighten(st.petal)),
           math.pi / st.petalCount,
+          st.petalCount,
         );
         canvas.restore();
       case FlowerShape.pointed:
         for (var k = 0; k < st.petalCount; k++) {
           canvas.save();
           canvas.rotate(k * 2 * math.pi / st.petalCount);
+          canvas.scale(open(k));
           canvas.drawPath(pointedPath, petal);
           canvas.restore();
         }
@@ -549,15 +684,23 @@ class PlantPainter extends CustomPainter {
         showCentre = false;
         canvas.translate(0, 9);
         final back = shaded(Color.lerp(st.petal, _black, 0.12)!);
+        var k = 0;
         for (final lean in const [-0.42, 0.42]) {
+          final o = open(k++);
           canvas.save();
-          canvas.rotate(lean);
+          // Closed, the outer petals stand upright; they lean out to open.
+          canvas.rotate(lean * o);
+          canvas.scale(0.75 + 0.25 * o, 1);
           canvas.drawPath(pointedPath, back);
           canvas.restore();
         }
+        canvas.save();
+        canvas.scale(1, 0.8 + 0.2 * open(2));
         canvas.drawPath(pointedPath, petal);
+        canvas.restore();
     }
     if (showCentre) {
+      canvas.translate(look.dx * 1.8, look.dy * 1.5);
       canvas.drawCircle(
         Offset.zero,
         st.centreRadius,
@@ -702,7 +845,8 @@ class PlantPainter extends CustomPainter {
 
   void _paintDrop(Canvas canvas, PlantPose p) {
     final t = p.drop;
-    if (t == null) return;
+    // With the can on screen the stream below carries the water instead.
+    if (t == null || p.canScale > 0.5) return;
     final fall = Curves.easeIn.transform(t);
     // With the can on screen the drop leaves its spout, not the canvas top.
     final y = lerpDouble(p.canScale > 0.5 ? 27 : 10, 148, fall)!;
@@ -730,6 +874,255 @@ class PlantPainter extends CustomPainter {
     canvas.restore();
   }
 
+  /// Where the can is on its swing: 1 = over the plant, tipped.
+  static double _canOverAmount(double t) {
+    const ease = Curves.easeInOutCubic;
+    return ease.transform(_seg(t, 0, 0.27)) - ease.transform(_seg(t, 0.68, 1));
+  }
+
+  /// A stream of water from the tipped can down to the soil, splashing
+  /// where it lands and beading off the leaves it passes.
+  void _paintStream(Canvas canvas, PlantPose p) {
+    if (p.canScale <= 0.5) return;
+    final t = p.canPour;
+    if (t <= 0.27 || t >= 0.8) return;
+    final over = _canOverAmount(t);
+    final angle = lerpDouble(7, -32, over)! * math.pi / 180;
+    final at = Offset.lerp(_canRest, _canOver, over)!;
+    final tip =
+        at +
+        Offset(
+          _spoutTip.dx * math.cos(angle) - _spoutTip.dy * math.sin(angle),
+          _spoutTip.dx * math.sin(angle) + _spoutTip.dy * math.cos(angle),
+        );
+    const ground = 148.0;
+    final stemTop = 150 - p.stemLength;
+    // The water lands on the top of the plant if it has grown that tall.
+    final landing = math.max(tip.dy + 6, math.min(ground, stemTop - 2));
+    final head = Curves.easeIn.transform(_seg(t, 0.27, 0.42));
+    final tail = Curves.easeIn.transform(_seg(t, 0.62, 0.76));
+    final yHead = lerpDouble(tip.dy, landing, head)!;
+    final yTail = lerpDouble(tip.dy, landing, tail)!;
+    final phase = t * 60;
+
+    if (yHead - yTail > 0.5) {
+      Path strand(double offset, double wiggle) {
+        final path = Path()..moveTo(tip.dx + offset, yTail);
+        for (var y = yTail; y <= yHead; y += 3) {
+          final fall = (y - tip.dy) / (landing - tip.dy);
+          path.lineTo(
+            lerpDouble(tip.dx, 100, fall * fall)! +
+                offset * (1 + fall) +
+                wiggle * math.sin(y * 0.22 - phase) * fall,
+            y,
+          );
+        }
+        return path;
+      }
+
+      final body = Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeCap = StrokeCap.round
+        ..strokeWidth = 3.4
+        ..color = _water.withValues(alpha: 0.85);
+      canvas.drawPath(strand(0, 1.1), body);
+      canvas.drawPath(
+        strand(-1.6, 1.6),
+        body
+          ..strokeWidth = 1.3
+          ..color = Color.lerp(_water, _white, 0.35)!.withValues(alpha: 0.8),
+      );
+      canvas.drawPath(
+        strand(1.7, 1.4),
+        body..color = _water.withValues(alpha: 0.6),
+      );
+      canvas.drawPath(
+        strand(-0.5, 1.1),
+        body
+          ..strokeWidth = 0.9
+          ..color = _white.withValues(alpha: 0.7),
+      );
+    }
+
+    // Splash where the stream is landing.
+    final landed = _seg(t, 0.42, 0.45) - _seg(t, 0.74, 0.8);
+    if (landed > 0.01) {
+      final bead = Paint();
+      for (var k = 0; k < 8; k++) {
+        final life = (t * 9 + k / 8) % 1.0;
+        final dir = (k.isEven ? 1 : -1) * (0.5 + (k % 4) * 0.28);
+        bead.color = _water.withValues(alpha: landed * (1 - life) * 0.9);
+        canvas.drawCircle(
+          Offset(
+            100 + dir * 16 * life,
+            landing -
+                16 * 4 * life * (1 - life) * (0.6 + (k % 3) * 0.2) +
+                4 * life,
+          ),
+          1.9 - 0.9 * life,
+          bead,
+        );
+      }
+      // Water running off the leaves on its way down.
+      for (var i = 0; i < p.leafScales.length; i++) {
+        if (p.leafScales[i] < 0.6) continue;
+        final side = i.isEven ? -1.0 : 1.0;
+        final life = (t * 6 + i * 0.37) % 1.0;
+        final from = Offset(100 + side * 26, 134 - i * 12 - 11);
+        bead.color = _water.withValues(alpha: landed * (1 - life) * 0.75);
+        canvas.drawCircle(
+          from + Offset(side * 5 * life, 20 * life * life),
+          1.5,
+          bead,
+        );
+      }
+    }
+  }
+
+  /// One leaf lets go when the plant wilts and lies beside the pot until
+  /// the plant is revived.
+  void _paintFallenLeaf(Canvas canvas, PlantPose p) {
+    final d = p.droop.clamp(0.0, 1.0);
+    if (d <= 0.02) return;
+    final fall = Curves.easeIn.transform(d);
+    final from = Offset(108, 150 - p.stemLength + 8);
+    const rest = Offset(143, 184);
+    final at = Offset(
+      lerpDouble(from.dx, rest.dx, d)! +
+          9 * math.sin(d * math.pi * 3) * (1 - d),
+      lerpDouble(from.dy, rest.dy, fall)!,
+    );
+    final box = _leafBoxes[p.style.leafShape]!;
+    canvas.save();
+    canvas.translate(at.dx, at.dy);
+    canvas.rotate(2.6 * (1 - d) + 0.25);
+    canvas.scale(0.72 * _seg(d, 0, 0.15));
+    canvas.translate(-box.center.dx, 0);
+    canvas.drawPath(
+      _leafPaths[p.style.leafShape]!,
+      Paint()..color = Color.lerp(p.style.leaf, _leafWilted, _seg(d, 0, 0.5))!,
+    );
+    canvas.drawLine(
+      const Offset(2.5, 0),
+      Offset(box.right - 5, 0),
+      Paint()
+        ..color = _stemWilted.withValues(alpha: 0.6)
+        ..strokeWidth = 0.8,
+    );
+    canvas.restore();
+  }
+
+  /// A ladybird that wanders along the rim of the pot now and then.
+  void _paintLadybird(Canvas canvas, PlantPose p, double cw) {
+    final clock = p.ambient;
+    if (!p.visitors || clock == null || cw > 0.3) return;
+    final walk = _seg(clock, 0.12, 0.46);
+    if (walk <= 0 || walk >= 1) return;
+    final fade = math.min(1.0, math.min(walk, 1 - walk) * 12);
+    // It pauses for a moment half way across.
+    final eased = walk < 0.45
+        ? walk / 0.45 * 0.5
+        : walk < 0.6
+        ? 0.5
+        : 0.5 + (walk - 0.6) / 0.4 * 0.5;
+    final x = lerpDouble(69, 131, eased)!;
+    final step = math.sin(clock * 2 * math.pi * 60);
+    canvas.save();
+    canvas.translate(x, 147.4 + 0.25 * step);
+    final legs = Paint()
+      ..color = _black.withValues(alpha: 0.75 * fade)
+      ..strokeWidth = 0.6
+      ..strokeCap = StrokeCap.round;
+    for (final lx in const [-1.8, 0.0, 1.8]) {
+      canvas.drawLine(
+        Offset(lx, 0),
+        Offset(lx + 0.8 * step * (lx == 0 ? -1 : 1), 1.3),
+        legs,
+      );
+    }
+    canvas.drawCircle(
+      const Offset(3.1, -1.2),
+      1.4,
+      Paint()..color = _black.withValues(alpha: 0.85 * fade),
+    );
+    final shell = Path()
+      ..moveTo(-3.4, 0)
+      ..arcToPoint(const Offset(3.4, 0), radius: const Radius.circular(3.4))
+      ..close();
+    canvas.drawPath(
+      shell,
+      Paint()..color = const Color(0xFFE5392F).withValues(alpha: fade),
+    );
+    final spot = Paint()..color = _black.withValues(alpha: 0.8 * fade);
+    canvas.drawCircle(const Offset(-1.4, -1.5), 0.7, spot);
+    canvas.drawCircle(const Offset(1.2, -1.9), 0.7, spot);
+    canvas.drawCircle(const Offset(0.1, -0.7), 0.55, spot);
+    canvas.drawCircle(
+      const Offset(-1.2, -2.3),
+      0.6,
+      Paint()..color = _white.withValues(alpha: 0.5 * fade),
+    );
+    canvas.restore();
+  }
+
+  /// A butterfly that circles the open flower, lands on it for a while,
+  /// then lifts off again.
+  void _paintButterfly(Canvas canvas, PlantPose p) {
+    final clock = p.ambient;
+    if (!p.visitors || clock == null || p.flowerScale < 0.9) return;
+    final shown = _seg(p.flowerScale, 0.9, 1) * (p.bloom ?? 1);
+    if (shown <= 0.01) return;
+    const smooth = Curves.easeInOut;
+    final landed =
+        smooth.transform(_seg(clock, 0.5, 0.6)) -
+        smooth.transform(_seg(clock, 0.9, 0.98));
+    final a = clock * 2 * math.pi;
+    final flying = Offset(
+      100 + 38 * math.sin(a * 3),
+      34 + 20 * math.sin(a * 2 + 1) - 8 * math.cos(a * 5),
+    );
+    final perch = _flowerAt.translate(3, -6);
+    final at = Offset.lerp(flying, perch, landed)!;
+    final flap = lerpDouble(
+      math.sin(a * 90).abs(),
+      0.55 + 0.45 * math.sin(a * 16),
+      landed,
+    )!;
+    final heading = (1 - landed) * 0.5 * math.cos(a * 3);
+
+    canvas.save();
+    canvas.translate(at.dx, at.dy);
+    canvas.rotate(heading);
+    canvas.scale(shown * 1.35);
+    final upper = Paint()
+      ..color = Color.lerp(p.style.seed, _white, 0.15)!.withValues(alpha: 0.95);
+    final lower = Paint()
+      ..color = Color.lerp(p.style.petal, _white, 0.3)!.withValues(alpha: 0.95);
+    final dot = Paint()..color = _white.withValues(alpha: 0.85);
+    for (final side in const [-1.0, 1.0]) {
+      canvas.save();
+      canvas.scale(side * (0.25 + 0.75 * flap), 1);
+      canvas.drawOval(const Rect.fromLTWH(0.4, -7.5, 8, 7.5), upper);
+      canvas.drawOval(const Rect.fromLTWH(0.4, -0.8, 6, 5.5), lower);
+      canvas.drawCircle(const Offset(5, -4), 1.1, dot);
+      canvas.restore();
+    }
+    final dark = Paint()
+      ..color = const Color(0xFF3A2A20)
+      ..strokeWidth = 0.6
+      ..strokeCap = StrokeCap.round;
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(
+        const Rect.fromLTWH(-0.9, -5.5, 1.8, 9),
+        const Radius.circular(0.9),
+      ),
+      dark,
+    );
+    canvas.drawLine(const Offset(0, -5), const Offset(-2, -9), dark);
+    canvas.drawLine(const Offset(0, -5), const Offset(2, -9), dark);
+    canvas.restore();
+  }
+
   static double _seg(double t, double from, double to) =>
       ((t - from) / (to - from)).clamp(0.0, 1.0);
 
@@ -742,9 +1135,7 @@ class PlantPainter extends CustomPainter {
   void _paintCan(Canvas canvas, PlantPose p) {
     if (p.canScale <= 0.001) return;
     final t = p.canPour;
-    const ease = Curves.easeInOutCubic;
-    final over =
-        ease.transform(_seg(t, 0, 0.27)) - ease.transform(_seg(t, 0.68, 1));
+    final over = _canOverAmount(t);
     final clock = p.ambient ?? 0;
     final bob = 1.8 * math.sin(clock * 8 * math.pi) * (1 - over);
     final at = Offset.lerp(_canRest.translate(0, bob), _canOver, over)!;
@@ -766,24 +1157,6 @@ class PlantPainter extends CustomPainter {
     canvas.translate(at.dx, at.dy);
     canvas.rotate(angle);
     canvas.scale(p.canScale);
-
-    // A sprinkle of beads leaves the spout while the can is tipped.
-    final pouring = _seg(t, 0.25, 0.3) - _seg(t, 0.62, 0.7);
-    if (pouring > 0.01) {
-      canvas.save();
-      canvas.translate(_spoutTip.dx, _spoutTip.dy);
-      canvas.rotate(-angle); // beads fall straight down
-      final phase = _seg(t, 0.25, 0.7) * 3;
-      for (var k = 0; k < 5; k++) {
-        final life = (phase + k / 5) % 1.0;
-        canvas.drawCircle(
-          Offset((k - 2) * 1.6, 3 + life * life * 34),
-          1.7 - 0.6 * life,
-          Paint()..color = _water.withValues(alpha: pouring * (1 - life) * 0.9),
-        );
-      }
-      canvas.restore();
-    }
 
     final dark = Color.lerp(_water, _black, 0.28)!;
     // Handle.
