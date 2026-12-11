@@ -1,8 +1,12 @@
 import 'dart:math' as math;
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
+import 'package:share_plus/share_plus.dart';
 
 import 'common.dart';
+import 'living_background.dart';
 import 'plant_painter.dart';
 
 /// The celebration shown when a plant reaches eight glasses and blooms.
@@ -62,6 +66,53 @@ class _CongratsCardState extends State<_CongratsCard>
     duration: const Duration(milliseconds: 3200),
   );
   bool _started = false;
+
+  /// While true the buttons are swapped for the app's name, so the picture
+  /// that is shared is a clean card.
+  bool _sharing = false;
+  final GlobalKey _cardKey = GlobalKey();
+
+  Future<void> _share() async {
+    final box = _cardKey.currentContext?.findRenderObject();
+    if (box is! RenderRepaintBoundary || _sharing) return;
+    setState(() => _sharing = true);
+    await WidgetsBinding.instance.endOfFrame;
+    try {
+      final image = await box.toImage(pixelRatio: 3);
+      final data = await image.toByteData(format: ui.ImageByteFormat.png);
+      image.dispose();
+      if (data == null) return;
+      await SharePlus.instance.share(
+        ShareParams(
+          files: [
+            XFile.fromData(
+              data.buffer.asUint8List(),
+              mimeType: 'image/png',
+              name: 'water-plant.png',
+            ),
+          ],
+          fileNameOverrides: const ['water-plant.png'],
+          text:
+              '${widget.style.name} bloomed today: eight glasses of water. '
+              'Grown with Water Plant.',
+          sharePositionOrigin: box.localToGlobal(Offset.zero) & box.size,
+        ),
+      );
+    } catch (_) {
+      // Sharing is optional; a failure leaves the card as it was.
+    } finally {
+      if (mounted) setState(() => _sharing = false);
+    }
+  }
+
+  /// Hidden (but still taking up its space) while the card is captured.
+  Widget _hideForShare(Widget child) => Visibility(
+    visible: !_sharing,
+    maintainSize: true,
+    maintainAnimation: true,
+    maintainState: true,
+    child: child,
+  );
 
   @override
   void didChangeDependencies() {
@@ -125,111 +176,177 @@ class _CongratsCardState extends State<_CongratsCard>
     return Center(
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 28),
-        child: Material(
-          color: Colors.white,
-          borderRadius: BorderRadius.circular(28),
-          clipBehavior: Clip.antiAlias,
-          child: Stack(
-            children: [
-              Positioned.fill(
-                child: IgnorePointer(
-                  child: CustomPaint(
-                    painter: ConfettiPainter(
-                      _rain,
-                      colours: [style.petal, style.seed, style.leaf],
-                      centre: style.flowerCentre,
-                      loop: true,
+        child: RepaintBoundary(
+          key: _cardKey,
+          child: Material(
+            color: Colors.white,
+            borderRadius: BorderRadius.circular(28),
+            clipBehavior: Clip.antiAlias,
+            child: Stack(
+              children: [
+                Positioned.fill(
+                  child: LivingBackground(
+                    level: 0.05,
+                    warm: style.petal,
+                    cool: style.leaf,
+                  ),
+                ),
+                Positioned.fill(
+                  child: IgnorePointer(
+                    child: CustomPaint(
+                      painter: ConfettiPainter(
+                        _rain,
+                        colours: [style.petal, style.seed, style.leaf],
+                        centre: style.flowerCentre,
+                        loop: true,
+                      ),
                     ),
                   ),
                 ),
-              ),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(24, 24, 24, 20),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    ScriptedPlant(
-                      script: _script,
-                      duration: const Duration(milliseconds: 3600),
-                      width: 190,
-                    ),
-                    const SizedBox(height: 16),
-                    _rise(
-                      const Text(
-                        'Congratulations!',
-                        style: TextStyle(
-                          fontSize: 26,
-                          fontWeight: FontWeight.w700,
-                          color: primaryText,
-                        ),
-                      ),
-                      0.1,
-                      0.5,
-                    ),
-                    const SizedBox(height: 8),
-                    _rise(
-                      Text(
-                        '${style.name} bloomed. You drank all eight '
-                        'glasses today.',
-                        textAlign: TextAlign.center,
-                        style: const TextStyle(
-                          fontSize: 15,
-                          height: 1.4,
-                          color: secondaryText,
-                        ),
-                      ),
-                      0.22,
-                      0.62,
-                    ),
-                    const SizedBox(height: 14),
-                    _rise(
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 14,
-                          vertical: 7,
-                        ),
-                        decoration: const ShapeDecoration(
-                          color: Color(0xFFFAEEDA),
-                          shape: StadiumBorder(),
-                        ),
-                        child: Text(
-                          '$streak day streak',
-                          style: const TextStyle(
-                            fontSize: 14,
+                if (_sharing)
+                  const Positioned(
+                    left: 0,
+                    right: 0,
+                    bottom: 52,
+                    child: Column(
+                      children: [
+                        Icon(Icons.water_drop_rounded, color: blue, size: 26),
+                        SizedBox(height: 4),
+                        Text(
+                          'Water Plant',
+                          style: TextStyle(
+                            fontFamily: 'Fredoka',
+                            fontSize: 20,
                             fontWeight: FontWeight.w600,
-                            color: Color(0xFF633806),
+                            color: primaryText,
                           ),
                         ),
-                      ),
-                      0.34,
-                      0.74,
+                      ],
                     ),
-                    const SizedBox(height: 22),
-                    _rise(
-                      PrimaryButton(
-                        onPressed: () => Navigator.of(context).pop(true),
-                        icon: Icons.local_florist_rounded,
-                        label: const Text('Grow another plant'),
+                  )
+                else
+                  Positioned(
+                    top: 6,
+                    right: 6,
+                    child: IconButton(
+                      onPressed: _share,
+                      tooltip: 'Share',
+                      style: IconButton.styleFrom(
+                        backgroundColor: Colors.white.withValues(alpha: 0.88),
                       ),
-                      0.5,
-                      0.9,
+                      icon: const Icon(
+                        Icons.ios_share_rounded,
+                        color: blue,
+                        size: 20,
+                      ),
                     ),
-                    const SizedBox(height: 4),
-                    _rise(
-                      TextButton(
-                        onPressed: () => Navigator.of(context).pop(false),
-                        style: TextButton.styleFrom(
-                          foregroundColor: secondaryText,
+                  ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(24, 24, 24, 20),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      ScriptedPlant(
+                        script: _script,
+                        duration: const Duration(milliseconds: 3600),
+                        width: 190,
+                      ),
+                      const SizedBox(height: 16),
+                      _rise(
+                        const Text(
+                          'Congratulations!',
+                          style: TextStyle(
+                            fontFamily: 'Fredoka',
+                            fontSize: 26,
+                            fontWeight: FontWeight.w700,
+                            color: primaryText,
+                          ),
                         ),
-                        child: const Text('Done'),
+                        0.1,
+                        0.5,
                       ),
-                      0.6,
-                      1,
-                    ),
-                  ],
+                      const SizedBox(height: 8),
+                      _rise(
+                        Text(
+                          '${style.name} bloomed. You drank all eight '
+                          'glasses today.',
+                          textAlign: TextAlign.center,
+                          style: const TextStyle(
+                            fontSize: 15,
+                            height: 1.4,
+                            color: secondaryText,
+                          ),
+                        ),
+                        0.22,
+                        0.62,
+                      ),
+                      const SizedBox(height: 14),
+                      _rise(
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 14,
+                            vertical: 7,
+                          ),
+                          decoration: const ShapeDecoration(
+                            color: Color(0xFFFAEEDA),
+                            shape: StadiumBorder(),
+                          ),
+                          child: Text(
+                            '$streak day streak',
+                            style: const TextStyle(
+                              fontSize: 14,
+                              fontWeight: FontWeight.w600,
+                              color: Color(0xFF633806),
+                            ),
+                          ),
+                        ),
+                        0.34,
+                        0.74,
+                      ),
+                      const SizedBox(height: 22),
+                      _hideForShare(
+                        _rise(
+                          PrimaryButton(
+                            onPressed: () => Navigator.of(context).pop(true),
+                            icon: Icons.local_florist_rounded,
+                            label: const Text('Grow another plant'),
+                          ),
+                          0.5,
+                          0.9,
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      _hideForShare(
+                        _rise(
+                          TextButton(
+                            onPressed: () => Navigator.of(context).pop(false),
+                            style: TextButton.styleFrom(
+                              foregroundColor: primaryText,
+                              backgroundColor: Colors.white.withValues(
+                                alpha: 0.92,
+                              ),
+                              minimumSize: const Size(double.infinity, 44),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(14),
+                                side: const BorderSide(color: Colors.white),
+                              ),
+                              textStyle: const TextStyle(
+                                fontFamily: 'Fredoka',
+                                fontSize: 16,
+                                fontWeight: FontWeight.w500,
+                              ),
+                            ),
+                            child: const Text('Done'),
+                          ),
+                          0.6,
+                          1,
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       ),
