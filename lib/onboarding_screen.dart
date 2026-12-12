@@ -4,13 +4,15 @@ import 'dart:ui' show lerpDouble;
 import 'package:flutter/material.dart';
 
 import 'common.dart';
+import 'living_background.dart';
 import 'plant_painter.dart';
 
 const _degrees = math.pi / 180;
 const _pop = Curves.easeOutBack;
 
-/// Three swipeable pages, each with a looping plant animation that shows one
-/// rule of the app. Calls [onDone] when the user finishes or skips.
+/// Three swipeable pages that tell the app's rules with one plant: it grows
+/// and blooms, then wilts, following the swipe under your finger. Calls
+/// [onDone] when the user finishes or skips.
 class OnboardingScreen extends StatefulWidget {
   const OnboardingScreen({super.key, required this.onDone});
 
@@ -21,12 +23,10 @@ class OnboardingScreen extends StatefulWidget {
 }
 
 class _Page {
-  const _Page(this.title, this.body, this.script, this.loopMs);
+  const _Page(this.title, this.body);
 
   final String title;
   final String body;
-  final PlantPose Function(double t) script;
-  final int loopMs;
 }
 
 class _OnboardingScreenState extends State<OnboardingScreen>
@@ -43,20 +43,14 @@ class _OnboardingScreenState extends State<OnboardingScreen>
     _Page(
       'Every glass grows a leaf',
       'Log a glass of water and your plant sprouts a new leaf.',
-      _growScript,
-      5200,
     ),
     _Page(
       'Eight glasses and it blooms',
       'Reach your eight glasses for the day to see the flower open.',
-      _bloomScript,
-      5200,
     ),
     _Page(
       'Skip a day and it wilts',
       'Keep your streak going. If you miss a day, one glass brings it back.',
-      _wiltScript,
-      6400,
     ),
   ];
 
@@ -84,9 +78,30 @@ class _OnboardingScreenState extends State<OnboardingScreen>
 
   @override
   Widget build(BuildContext context) {
+    return Stack(
+      children: [
+        Positioned.fill(
+          child: AnimatedBuilder(
+            animation: _pages,
+            builder: (context, _) {
+              // Water rises for the first two pages and drains on the wilt.
+              final p = _page;
+              final level = p <= 1
+                  ? lerpDouble(0.10, 0.24, p)!
+                  : lerpDouble(0.24, 0.05, (p - 1).clamp(0.0, 1.0))!;
+              return LivingBackground(level: level);
+            },
+          ),
+        ),
+        _screen(context),
+      ],
+    );
+  }
+
+  Widget _screen(BuildContext context) {
     final plantWidth = MediaQuery.sizeOf(context).width * 0.6;
     return Scaffold(
-      backgroundColor: Colors.white,
+      backgroundColor: Colors.transparent,
       body: SafeArea(
         child: Column(
           children: [
@@ -112,11 +127,32 @@ class _OnboardingScreenState extends State<OnboardingScreen>
                       ).animate(
                         _intro.drive(CurveTween(curve: Curves.easeOutCubic)),
                       ),
-                  child: PageView.builder(
-                    controller: _pages,
-                    itemCount: _content.length,
-                    itemBuilder: (context, index) =>
-                        _buildPage(index, plantWidth),
+                  child: Stack(
+                    children: [
+                      PageView.builder(
+                        controller: _pages,
+                        itemCount: _content.length,
+                        itemBuilder: (context, index) => _buildPage(index),
+                      ),
+                      // One plant stays put above the text and acts out the
+                      // story as the pages are dragged.
+                      Positioned(
+                        left: 0,
+                        right: 0,
+                        top: 0,
+                        bottom: _textHeight,
+                        child: IgnorePointer(
+                          child: Align(
+                            alignment: const Alignment(0, 0.55),
+                            child: ScriptedPlant(
+                              script: (t) => _storyPose(_page, t),
+                              duration: const Duration(milliseconds: 5200),
+                              width: plantWidth,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
                 ),
               ),
@@ -161,51 +197,52 @@ class _OnboardingScreenState extends State<OnboardingScreen>
     );
   }
 
-  /// One page. The plant and the text move at different speeds while the
-  /// page is dragged, which gives the swipe some depth.
-  Widget _buildPage(int index, double plantWidth) {
+  static const _textHeight = 150.0;
+
+  /// One page of text. It slides and fades faster than the swipe, which
+  /// gives the page some depth against the plant that stays in place.
+  Widget _buildPage(int index) {
     final page = _content[index];
     return AnimatedBuilder(
       animation: _pages,
-      builder: (context, plant) {
+      builder: (context, _) {
         final delta = index - _page; // 0 when centred, +-1 a page away
         final away = delta.abs().clamp(0.0, 1.0);
         return Padding(
           padding: const EdgeInsets.symmetric(horizontal: 32),
           child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              Transform.translate(
-                offset: Offset(-delta * 70, 0),
-                child: Transform.scale(scale: 1 - 0.22 * away, child: plant),
-              ),
-              const SizedBox(height: 36),
-              Opacity(
-                opacity: (1 - away * 1.6).clamp(0.0, 1.0),
-                child: Transform.translate(
-                  offset: Offset(delta * 60, 0),
-                  child: Column(
-                    children: [
-                      Text(
-                        page.title,
-                        textAlign: TextAlign.center,
-                        style: const TextStyle(
-                          fontSize: 24,
-                          fontWeight: FontWeight.w600,
-                          color: primaryText,
+              const Spacer(),
+              SizedBox(
+                height: _textHeight,
+                child: Opacity(
+                  opacity: (1 - away * 1.6).clamp(0.0, 1.0),
+                  child: Transform.translate(
+                    offset: Offset(delta * 60, 0),
+                    child: Column(
+                      children: [
+                        Text(
+                          page.title,
+                          textAlign: TextAlign.center,
+                          style: const TextStyle(
+                            fontFamily: 'Fredoka',
+                            fontSize: 24,
+                            fontWeight: FontWeight.w600,
+                            color: primaryText,
+                          ),
                         ),
-                      ),
-                      const SizedBox(height: 10),
-                      Text(
-                        page.body,
-                        textAlign: TextAlign.center,
-                        style: const TextStyle(
-                          fontSize: 15,
-                          height: 1.4,
-                          color: secondaryText,
+                        const SizedBox(height: 10),
+                        Text(
+                          page.body,
+                          textAlign: TextAlign.center,
+                          style: const TextStyle(
+                            fontSize: 15,
+                            height: 1.4,
+                            color: secondaryText,
+                          ),
                         ),
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
                 ),
               ),
@@ -213,11 +250,6 @@ class _OnboardingScreenState extends State<OnboardingScreen>
           ),
         );
       },
-      child: ScriptedPlant(
-        script: page.script,
-        duration: Duration(milliseconds: page.loopMs),
-        width: plantWidth,
-      ),
     );
   }
 
@@ -249,99 +281,55 @@ class _OnboardingScreenState extends State<OnboardingScreen>
   }
 }
 
-// ---- Looping plant scripts --------------------------------------------------
-
-double _swing(double t, int cycles) => math.sin(t * 2 * math.pi * cycles);
+// ---- The story the plant acts out -------------------------------------------
 
 double _stemFor(double leaves) => leaves <= 0 ? 12 : leaves * 12 + 10;
 
-/// Page 1: three drops fall, three leaves grow, then the plant resets.
-PlantPose _growScript(double t) {
-  const starts = [0.08, 0.32, 0.56];
-  final reset = 1 - Curves.easeIn.transform(seg(t, 0.9, 1));
-  final leaves = List<double>.filled(8, 0);
-  var grown = 0.0;
-  double? drop, ripple, grow;
-  for (var k = 0; k < starts.length; k++) {
-    final s = starts[k];
-    final landed = s + 0.073; // 380 ms into a 5.2 s loop
-    leaves[k] = _pop.transform(seg(t, landed, landed + 0.106)) * reset;
-    grown += Curves.easeOut.transform(seg(t, landed, landed + 0.096));
-    drop ??= active(seg(t, s, s + 0.077));
-    ripple ??= active(seg(t, s + 0.067, s + 0.183));
-    grow ??= active(seg(t, landed, landed + 0.173));
+/// The plant at page position [p] (0 to 2, fractions while swiping), with
+/// [t] looping 0 to 1 for the idle sway. From page 0 to 1 it grows from two
+/// leaves to eight and opens its flower; from 1 to 2 it wilts.
+PlantPose _storyPose(double p, double t) {
+  final swing = math.sin(t * 2 * math.pi);
+  if (p <= 1) {
+    final glasses = 2 + 6 * Curves.easeInOut.transform(p.clamp(0.0, 1.0));
+    final opening = seg(p, 0.78, 1);
+    final flower = _pop.transform(seg(opening, 0, 0.3));
+    // Resting on the first page, a drop falls now and then.
+    final idle = p < 0.03;
+    return PlantPose(
+      style: PlantStyle.fern,
+      stemLength: _stemFor(glasses),
+      leafScales: [
+        for (var i = 0; i < 8; i++)
+          _pop.transform((glasses - i).clamp(0.0, 1.0)),
+      ],
+      droop: 0,
+      colorWilt: 0,
+      tilt: 2 * swing * _degrees,
+      sway: swing,
+      flowerScale: flower,
+      flowerRotation: -120 * (1 - flower.clamp(0.0, 1.0)) * _degrees,
+      bloom: opening > 0 && opening < 1 ? opening : null,
+      drop: idle ? active(seg(t, 0.12, 0.2)) : null,
+      ripple: idle ? active(seg(t, 0.19, 0.31)) : null,
+      grow: idle ? active(seg(t, 0.2, 0.38)) : null,
+      visitors: p > 0.97,
+      ambient: t,
+    );
   }
-  final swing = _swing(t, 1);
+  final w = seg(p, 1.08, 1.9);
+  final wilt = const MildOvershoot().transform(w);
+  final still = 1 - w;
   return PlantPose(
     style: PlantStyle.fern,
-    stemLength: lerpDouble(12, _stemFor(grown), reset)!,
-    leafScales: leaves,
-    droop: 0,
-    colorWilt: 0,
-    tilt: 2 * swing * _degrees,
-    sway: swing,
-    flowerScale: 0,
-    flowerRotation: 0,
-    drop: drop,
-    ripple: ripple,
-    grow: grow,
-    ambient: t,
-  );
-}
-
-/// Page 2: the eighth glass lands and the flower opens with a burst.
-PlantPose _bloomScript(double t) {
-  const s = 0.12;
-  const landed = s + 0.073;
-  final reset = 1 - Curves.easeIn.transform(seg(t, 0.9, 1));
-  final eighth = _pop.transform(seg(t, landed, landed + 0.106)) * reset;
-  final stemT = Curves.easeOut.transform(seg(t, landed, landed + 0.096));
-  final flower = _pop.transform(seg(t, landed, landed + 0.135)) * reset;
-  final swing = _swing(t, 1);
-  return PlantPose(
-    style: PlantStyle.sunny,
-    stemLength: lerpDouble(_stemFor(7), _stemFor(8), stemT * reset)!,
-    leafScales: [1, 1, 1, 1, 1, 1, 1, eighth],
-    droop: 0,
-    colorWilt: 0,
-    tilt: 2 * swing * _degrees,
-    sway: swing,
-    flowerScale: flower,
-    flowerRotation: -120 * (1 - flower.clamp(0.0, 1.2)) * _degrees,
-    drop: active(seg(t, s, s + 0.077)),
-    ripple: active(seg(t, s + 0.067, s + 0.183)),
-    grow: active(seg(t, landed, landed + 0.173)),
-    burst: active(seg(t, landed + 0.067, landed + 0.24)),
-    ambient: t,
-  );
-}
-
-/// Page 3: the plant wilts, then one drop revives it.
-PlantPose _wiltScript(double t) {
-  const s = 0.56; // the reviving drop
-  final down = seg(t, 0.1, 0.26);
-  final up = seg(t, s + 0.06, s + 0.22);
-  final wilt =
-      const MildOvershoot().transform(down) -
-      const MildOvershoot().transform(up);
-  final colour =
-      Curves.easeOut.transform(seg(t, 0.1, 0.225)) -
-      Curves.easeOut.transform(seg(t, s + 0.06, s + 0.185));
-  final w = wilt.clamp(0.0, 1.0);
-  final swing = _swing(t, 1) * (1 - w);
-  return PlantPose(
-    style: PlantStyle.rosie,
-    stemLength: lerpDouble(_stemFor(5), _stemFor(3), w)!,
-    leafScales: [1, 1, 1, 1 - w, 1 - w, 0, 0, 0],
+    stemLength: lerpDouble(_stemFor(8), _stemFor(3), w)!,
+    leafScales: [for (var i = 0; i < 8; i++) i < 3 ? 1.0 : 1 - w],
     droop: wilt,
-    colorWilt: colour.clamp(0.0, 1.0),
-    tilt: (2 * swing + 16 * wilt) * _degrees,
-    sway: swing,
-    flowerScale: 0,
+    colorWilt: Curves.easeOut.transform(seg(p, 1.08, 1.7)),
+    tilt: (2 * swing * still + 16 * wilt) * _degrees,
+    sway: swing * still,
+    flowerScale: 1 - seg(p, 1.0, 1.3),
     flowerRotation: 0,
-    drop: active(seg(t, s, s + 0.063)),
-    ripple: active(seg(t, s + 0.055, s + 0.15)),
-    grow: active(seg(t, s + 0.22, s + 0.36)),
     ambient: t,
   );
 }

@@ -4,6 +4,7 @@ import 'dart:ui' show lerpDouble;
 import 'package:flutter/material.dart';
 
 import 'common.dart';
+import 'living_background.dart';
 import 'plant_painter.dart';
 
 /// Animated splash: the pot pops in, a drop lands, a seedling sprouts and the
@@ -97,9 +98,26 @@ class _SplashScreenState extends State<SplashScreen>
 
   @override
   Widget build(BuildContext context) {
+    return Stack(
+      children: [
+        // The pool starts empty and fills as the first drop lands, ending
+        // at the level the next screen opens with.
+        Positioned.fill(
+          child: AnimatedBuilder(
+            animation: _clock,
+            builder: (context, _) =>
+                LivingBackground(level: _clock.value < 0.24 ? 0 : 0.10),
+          ),
+        ),
+        _content(context),
+      ],
+    );
+  }
+
+  Widget _content(BuildContext context) {
     final plantWidth = MediaQuery.sizeOf(context).width * 0.6;
     return Scaffold(
-      backgroundColor: Colors.white,
+      backgroundColor: Colors.transparent,
       body: Center(
         child: AnimatedBuilder(
           animation: _clock,
@@ -161,6 +179,7 @@ class _SplashScreenState extends State<SplashScreen>
         child: Text(
           letter,
           style: const TextStyle(
+            fontFamily: 'Fredoka',
             fontSize: 44,
             fontWeight: FontWeight.w700,
             letterSpacing: 1,
