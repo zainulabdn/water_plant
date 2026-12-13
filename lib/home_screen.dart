@@ -30,7 +30,15 @@ const _commitAtMs = 380;
 const _degrees = math.pi / 180;
 
 class HomeScreen extends StatefulWidget {
-  const HomeScreen({super.key, required this.storage, this.clock});
+  const HomeScreen({
+    super.key,
+    required this.storage,
+    this.clock,
+    this.demo = false,
+  });
+
+  /// Waters the plant by itself every few seconds, for recording a demo.
+  final bool demo;
 
   final Storage storage;
 
@@ -204,6 +212,7 @@ class _HomeScreenState extends State<HomeScreen>
 
     _can.addListener(_onCanTick);
     MotionHub.startTilt();
+    if (widget.demo) _runDemo();
     MotionHub.finger.addListener(_onFinger);
     _gazeBack.addListener(() {
       _gaze.value = Offset.lerp(
@@ -220,6 +229,14 @@ class _HomeScreenState extends State<HomeScreen>
       _reduceMotion ? _intro.value = 1 : _intro.forward();
       _presentPlant();
     });
+  }
+
+  Future<void> _runDemo() async {
+    await Future<void>.delayed(const Duration(milliseconds: 3500));
+    while (mounted && _state.canLog) {
+      _onTap();
+      await Future<void>.delayed(const Duration(milliseconds: 2400));
+    }
   }
 
   /// The open flower turns towards wherever a finger rests on the screen.
